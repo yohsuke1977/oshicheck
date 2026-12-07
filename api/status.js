@@ -272,10 +272,15 @@ async function recordHealth(redis, platform, { ok, failed, live }) {
 // 返すのは状態が分かったチャンネルだけ。失敗したチャンネルは入れない。
 // ---------------------------------------------------------------------------
 
+const YT_RECENT = 15;
+
 async function fetchYouTube(channelIds) {
   const key = process.env.YOUTUBE_API_KEY;
 
-  // 1) 各チャンネルの最近の動画IDを取得（playlistItems: 1ユニット/ch）。並列化。
+  // 1) 各チャンネルの最近の動画IDを取得（playlistItems: 1ユニット/ch・本数に関係なく同じ）。並列化。
+  //    アップロード一覧は予約を公開した順に並ぶので、予約のあとに動画や別の枠を出すと本番の配信が後ろへ押される。
+  //    5本では週の予約をまとめて作るチャンネルを取りこぼしうるため15本見る（Issue #24）。
+  //    増えるのは下の videos.list（50本で1ユニット）だけ。
   const perChannelVideoIds = {};
   const unknownChannels = new Set();
   let failed = 0, detail = '';
@@ -283,7 +288,7 @@ async function fetchYouTube(channelIds) {
     try {
       const playlistId = 'UU' + channelId.slice(2);
       const itemsRes = await fetch(
-        `https://www.googleapis.com/youtube/v3/playlistItems?part=contentDetails&playlistId=${playlistId}&maxResults=5&key=${key}`
+        `https://www.googleapis.com/youtube/v3/playlistItems?part=contentDetails&playlistId=${playlistId}&maxResults=${YT_RECENT}&key=${key}`
       );
       // 404 = アップロード再生リストが無い（チャンネルが存在しない）→ 配信していないと分かる
       if (itemsRes.status === 404) { perChannelVideoIds[channelId] = []; return; }
