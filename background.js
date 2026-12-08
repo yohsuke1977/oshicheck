@@ -66,7 +66,18 @@ chrome.notifications.onButtonClicked.addListener((notifId, btnIdx) => {
   if (btnIdx === 0) openFromNotification(notifId, 'button');
 });
 
-async function checkAllChannels() {
+// 確認は同時に1本だけ走らせる（Issue #25）。
+// ブラウザを起動すると、起動時の確認と、閉じている間に過ぎたタイマーの確認がほぼ同時に始まる。
+// 2本とも同じ古い状態（配信していなかった）を読むので、同じ配信の通知が2回鳴っていた。
+// 確認中にもう一度呼ばれたら、新しく始めず、走っている確認の終わりを待つだけにする。
+// service worker が止まると目印も消えるが、そのときは確認も止まっているので困らない。
+let inflightCheck = null;
+function checkAllChannels() {
+  inflightCheck ??= runCheck().finally(() => { inflightCheck = null; });
+  return inflightCheck;
+}
+
+async function runCheck() {
   const { channels = [] } = await chrome.storage.local.get('channels');
   if (!channels.length) return;
 
