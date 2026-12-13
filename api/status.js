@@ -52,6 +52,31 @@ function warnRedis(op, e) {
   console.warn(`[status] redis ${op} 失敗（直接取得に切り替え）: ${describe(e)}`);
 }
 const describe = (e) => (e && (e.cause?.code || e.message)) || String(e);
+
+// 上流への問い合わせには待つ時間の上限を付ける（Issue #26）。
+// 上限が無いと、1つのサイトが応答しないまま止まったとき関数ごと時間切れ（300秒）になり、
+// 応答全体がエラー＝拡張は全サイトの更新をあきらめる。health にも記録が残らず気付けない。
+// 上限を超えた問い合わせは例外になり、ふつうの失敗と同じ道（結果から外す・health に失敗を記録）に乗る。
+//   FETCH_TIMEOUT_MS … 1回の問い合わせの上限
+//   PF_DEADLINE_MS   … 1サイト分の上限。ツイキャス・ニコ生・17LIVE は1件ずつ順に問い合わせるので、
+//                      1回ごとの上限だけだと「上限×件数」まで積み上がる。締め切り後の分はすぐ失敗にする。
+// 拡張は25秒で待つのをやめるので、それより短くする。
+const FETCH_TIMEOUT_MS = 8000;
+const PF_DEADLINE_MS = 20000;
+const pfDeadline = () => AbortSignal.timeout(PF_DEADLINE_MS);
+function upstream(url, opts = {}, deadline) {
+  const limit = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+  return fetch(url, { ...opts, signal: deadline ? AbortSignal.any([limit, deadline]) : limit });
+}
+
+// 1回に受け付けるチャンネル数の上限（サイトごと・Issue #27）。超えた分は問い合わせない（結果に入らない）。
+// 拡張の登録数はこれより十分少ない（Pro契約者は0人・2026-12時点）。でたらめなIDを大量に並べた
+// 呼び出しで、1回の実行時間や YouTube の枠を大きく使われないようにする。
+// 止めている Discord の巡回（api/discord/poll.js）も同じAPIを呼ぶ。再開して1サイト200件を超えるなら分けて呼ぶこと。
+const MAX_IDS_PER_PF = 200;
+// YouTube のチャンネルID（登録時 channel-info.js と同じ形）。形の違うものは YouTube に問い合わせない
+// （存在しないIDでも playlistItems は枠を1使う）。
+const YT_ID_RE = /^UC[\w-]{22}$/;
 const httpError = (res, msg) => new Error(`HTTP ${res.status} ${msg || ''}`.trim());
 
 module.exports = async function handler(req, res) {
@@ -67,7 +92,7 @@ module.exports = async function handler(req, res) {
 
   const { youtube, twitch, twitcasting, showroom, whowatch, niconico } = req.query;
   const ids = {
-    youtube:     split(youtube),
+    youtube:     split(youtube).filter(id => YT_ID_RE.test(id)),
     twitch:      split(twitch),
     twitcasting: split(twitcasting),
     showroom:    split(showroom),
@@ -127,7 +152,7 @@ module.exports = async function handler(req, res) {
 };
 
 function split(v) {
-  return v ? v.split(',').filter(Boolean) : [];
+  return v ? [...new Set(String(v).split(',').filter(Boolean))].slice(0, MAX_IDS_PER_PF) : [];
 }
 
 // 取得関数は「分かったチャンネルだけ」を返す。例外は全チャンネル不明として扱う。
@@ -284,11 +309,13 @@ async function fetchYouTube(channelIds) {
   const perChannelVideoIds = {};
   const unknownChannels = new Set();
   let failed = 0, detail = '';
+  const deadline = pfDeadline();
   await Promise.all(channelIds.map(async (channelId) => {
     try {
       const playlistId = 'UU' + channelId.slice(2);
-      const itemsRes = await fetch(
-        `https://www.googleapis.com/youtube/v3/playlistItems?part=contentDetails&playlistId=${playlistId}&maxResults=${YT_RECENT}&key=${key}`
+      const itemsRes = await upstream(
+        `https://www.googleapis.com/youtube/v3/playlistItems?part=contentDetails&playlistId=${playlistId}&maxResults=${YT_RECENT}&key=${key}`,
+        {}, deadline
       );
       // 404 = アップロード再生リストが無い（チャンネルが存在しない）→ 配信していないと分かる
       if (itemsRes.status === 404) { perChannelVideoIds[channelId] = []; return; }
@@ -310,8 +337,9 @@ async function fetchYouTube(channelIds) {
   for (let i = 0; i < allIds.length; i += 50) {
     const batch = allIds.slice(i, i + 50);
     try {
-      const videosRes = await fetch(
-        `https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${batch.join(',')}&key=${key}`
+      const videosRes = await upstream(
+        `https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${batch.join(',')}&key=${key}`,
+        {}, deadline
       );
       const videos = await videosRes.json();
       if (!videosRes.ok) throw httpError(videosRes, videos?.error?.errors?.[0]?.reason);
@@ -341,17 +369,18 @@ async function fetchTwitch(logins) {
   const token = await getTwitchToken();   // 失敗は例外 → fetchSafe で全チャンネル不明
   const result = {};
   let failed = 0, detail = '';
+  const deadline = pfDeadline();
   // helix/streams は user_login 最大100件/リクエスト
   for (let i = 0; i < logins.length; i += 100) {
     const chunk = logins.slice(i, i + 100);
     try {
       const query = chunk.map(l => `user_login=${encodeURIComponent(l)}`).join('&');
-      const res = await fetch(`https://api.twitch.tv/helix/streams?${query}`, {
+      const res = await upstream(`https://api.twitch.tv/helix/streams?${query}`, {
         headers: {
           'Client-Id': process.env.TWITCH_CLIENT_ID,
           'Authorization': `Bearer ${token}`
         }
-      });
+      }, deadline);
       const data = await res.json();
       if (!res.ok) throw httpError(res, data?.message);
       const liveSet = new Set((data.data || []).map(s => s.user_login.toLowerCase()));
@@ -371,15 +400,16 @@ async function fetchTwitcasting(userIds) {
 
   const result = {};
   let failed = 0, detail = '';
+  const deadline = pfDeadline();
   for (const userId of userIds) {
     try {
-      const res = await fetch(`https://apiv2.twitcasting.tv/users/${encodeURIComponent(userId)}`, {
+      const res = await upstream(`https://apiv2.twitcasting.tv/users/${encodeURIComponent(userId)}`, {
         headers: {
           'Authorization': `Basic ${auth}`,
           'X-Api-Version': '2.0',
           'Accept': 'application/json'
         }
-      });
+      }, deadline);
       // 404 = ユーザーが存在しない → 配信していないと分かる
       if (res.status === 404) { result[userId] = { isLive: false, movieId: null }; continue; }
       const data = await res.json();
@@ -406,6 +436,7 @@ async function fetchTwitcasting(userIds) {
 async function fetchNiconico(userIds) {
   const result = {};
   let failed = 0, detail = '';
+  const deadline = pfDeadline();
   for (const userId of userIds) {
     try {
       const params = new URLSearchParams({
@@ -417,9 +448,9 @@ async function fetchNiconico(userIds) {
         limit: '5',
         withTotalCount: 'false',
       });
-      const res = await fetch(
+      const res = await upstream(
         `https://live.nicovideo.jp/front/api/v2/user-broadcast-history?${params}`,
-        { headers: { 'User-Agent': 'Mozilla/5.0' } }
+        { headers: { 'User-Agent': 'Mozilla/5.0' } }, deadline
       );
       const data = await res.json();
       if (!res.ok || !Array.isArray(data?.data?.programsList)) throw httpError(res);
@@ -450,11 +481,12 @@ async function fetchNiconico(userIds) {
 async function fetch17Live(roomIds) {
   const result = {};
   let failed = 0, detail = '';
+  const deadline = pfDeadline();
   for (const roomId of roomIds) {
     try {
-      const res = await fetch(`https://api-dsa.17app.co/api/v1/lives/${encodeURIComponent(roomId)}`, {
+      const res = await upstream(`https://api-dsa.17app.co/api/v1/lives/${encodeURIComponent(roomId)}`, {
         headers: { 'User-Agent': 'Mozilla/5.0' }
-      });
+      }, deadline);
       const data = await res.json();
       // 存在しない roomID → 配信していないと分かる
       if (data?.errorMessage === 'stream not found') { result[roomId] = { isLive: false }; continue; }
@@ -501,13 +533,14 @@ async function fetchKick(slugs) {
   }
 
   // 50件ずつに分割（API上限）
+  const deadline = pfDeadline();
   for (let i = 0; i < valid.length; i += 50) {
     const chunk = valid.slice(i, i + 50);
     try {
       const qs = chunk.map(s => `slug=${encodeURIComponent(s)}`).join('&');
-      const res = await fetch(`https://api.kick.com/public/v1/channels?${qs}`, {
+      const res = await upstream(`https://api.kick.com/public/v1/channels?${qs}`, {
         headers: { 'Authorization': `Bearer ${token}`, 'Accept': 'application/json' }
-      });
+      }, deadline);
       const data = await res.json();
       if (!res.ok) throw httpError(res, data?.message);
       const bySlug = new Map((data?.data || []).filter(ch => ch.slug).map(ch => [ch.slug.toLowerCase(), ch]));
@@ -529,7 +562,7 @@ async function fetchKick(slugs) {
 async function getKickToken() {
   if (kickTokenCache?.expiresAt > Date.now() + 60_000) return kickTokenCache.access_token;
 
-  const res = await fetch('https://id.kick.com/oauth/token', {
+  const res = await upstream('https://id.kick.com/oauth/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
@@ -547,7 +580,7 @@ async function getKickToken() {
 // SHOWROOM: 全ライブ一覧を1回取得し、配信中の room_url_key 配列を返す。失敗は null。
 async function fetchShowroomLiveSet() {
   try {
-    const res = await fetch('https://www.showroom-live.com/api/live/onlives', {
+    const res = await upstream('https://www.showroom-live.com/api/live/onlives', {
       headers: { 'User-Agent': 'Mozilla/5.0' }
     });
     if (!res.ok) throw httpError(res);
@@ -578,7 +611,7 @@ function buildShowroom(liveKeys, roomUrlKeys) {
 // ふわっち: 全ライブ一覧を1回取得し、user_path → {liveId,name,thumbnail} のマップを返す。失敗は null。
 async function fetchWhowatchLiveMap() {
   try {
-    const res = await fetch('https://api.whowatch.tv/lives', {
+    const res = await upstream('https://api.whowatch.tv/lives', {
       headers: { 'User-Agent': 'Mozilla/5.0' }
     });
     if (!res.ok) throw httpError(res);
@@ -621,7 +654,7 @@ function buildWhowatch(liveMap, userPaths) {
 async function getTwitchToken() {
   if (twitchTokenCache?.expiresAt > Date.now() + 60_000) return twitchTokenCache.access_token;
 
-  const res = await fetch('https://id.twitch.tv/oauth2/token', {
+  const res = await upstream('https://id.twitch.tv/oauth2/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
