@@ -109,8 +109,12 @@ async function runCheck() {
     if (seventeenRooms.length) params.set('17live', seventeenRooms.join(','));
     if (kickSlugs.length)      params.set('kick', kickSlugs.join(','));
 
+    // 待つのは25秒まで（Issue #26）。上限が無いと、サーバーが応答しないあいだ確認が1本に絞られたまま
+    // （上の inflightCheck）次の確認も詰まる。サーバー側は1サイト20秒で打ち切って返すので、ふだんは届かない。
+    // 打ち切ったら下の catch で今回の更新をやめ、前回の状態を保つ。
     const res = await fetch(`${API_BASE}/api/status?${params}`, {
-      headers: { 'x-oshi-key': EXT_SHARED_KEY }
+      headers: { 'x-oshi-key': EXT_SHARED_KEY },
+      signal: AbortSignal.timeout(25_000)
     });
     if (!res.ok) throw new Error(`API error: ${res.status}`);
     const data = await res.json();
