@@ -9,6 +9,19 @@ const POLL_MINUTES = 10;
 const IDLE_THRESHOLD_SEC = 600;
 const IDLE_POLL_MINUTES = 30;
 
+// 巡回タイマーが無ければ作る（Issue #28）。
+// タイマーはふつう拡張の更新まで残るが保証は無く、ブラウザの再起動で消えることがある（Chrome の公式ドキュメント）。
+// 作っているのは onInstalled だけなので、消えると次の更新まで起動時の1回しか確認されず、静かに止まる。
+// service worker は起動のたびにここから読み込まれるので、ブラウザ起動時もここで拾える。
+// 残っているタイマーは作り直さない（ポップアップを開くなどで目を覚ますたびに作り直すと、次の巡回が先送りされ続ける）。
+// 間隔が今の設定と違うときだけ作り直す。
+async function ensurePollAlarm() {
+  const alarm = await chrome.alarms.get(ALARM_NAME);
+  if (alarm?.periodInMinutes === POLL_MINUTES) return;
+  await chrome.alarms.create(ALARM_NAME, { periodInMinutes: POLL_MINUTES });
+}
+ensurePollAlarm();
+
 chrome.runtime.onInstalled.addListener(async (details) => {
   await chrome.alarms.create(ALARM_NAME, { periodInMinutes: POLL_MINUTES });
   await checkAllChannels();
