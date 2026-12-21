@@ -3,6 +3,7 @@
 
 const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
 const { initAdmin } = require('./_firebase-admin');
+const { PRODUCT } = require('./webhook');
 
 module.exports = async function handler(req, res) {
   const { token } = req.query;
@@ -26,10 +27,12 @@ module.exports = async function handler(req, res) {
       line_items: [{ price: process.env.STRIPE_PRICE_ID, quantity: 1 }],
       success_url: `${process.env.BASE_URL}/api/success`,
       cancel_url: `${process.env.BASE_URL}/api/cancel`,
-      metadata: { uid },
+      // product は「推し通知の決済」の目印。Stripeアカウントは他製品と共有で、レジあとの決済にも
+      // uid が付いているため、uid の有無では推し通知の決済と見分けられない（Issue #29）
+      metadata: { uid, product: PRODUCT },
       // サブスク本体にもuidを持たせる。解約通知（customer.subscription.deleted）では
       // checkoutのmetadataが届かないため、これが無いと誰の解約か分からない（Issue #18）
-      subscription_data: { metadata: { uid } },
+      subscription_data: { metadata: { uid, product: PRODUCT } },
       locale: 'ja'
     });
     res.redirect(303, session.url);

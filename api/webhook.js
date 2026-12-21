@@ -6,6 +6,12 @@ const crypto = require('crypto');
 const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
 const { initAdmin } = require('./_firebase-admin');
 
+// 推し通知の決済の目印（create-checkout.js が checkout とサブスクの metadata に入れる）。
+// Stripeアカウントを他製品（NineCut・レジあと・Leaguru など）と共有しているので、推し通知宛でない
+// 通知もここへ届く。レジあとのアプリ内アップグレードも uid を付けるため、uid の有無では見分けられない。
+// この目印があるものだけを扱う（Issue #29）。
+const PRODUCT = 'oshicheck';
+
 // 本番とテスト(サンドボックス)で署名シークレットは別物。両方を受け付ける。
 // 片方しか持たないと、もう片方のモードの配信が毎回400になり、
 // Stripeがリトライを繰り返した末にエンドポイントを自動で無効化する。
@@ -73,9 +79,8 @@ module.exports = async function handler(req, res) {
   if (event.type === 'checkout.session.completed') {
     const session = event.data.object;
     const uid = session.metadata?.uid;
-    // 同一Stripeアカウントを他プロダクト（NineCut・レジあと・Leaguru）と共有しているため、
-    // 推し通知宛でないcheckoutもここへ届く。uidが無いものは黙って200で受け流す。
-    if (uid) {
+    // 推し通知の目印が無いもの（他製品）は黙って200で受け流す
+    if (uid && session.metadata?.product === PRODUCT) {
       console.log('checkout.session.completed uid:', uid, 'livemode:', event.livemode);
       await db.doc(`users/${uid}/subscription/plan`).set({
         value: 'pro',
@@ -95,7 +100,7 @@ module.exports = async function handler(req, res) {
   if (event.type === 'customer.subscription.deleted') {
     const sub = event.data.object;
     const uid = sub.metadata?.uid;
-    if (!uid) {
+    if (!uid || sub.metadata?.product !== PRODUCT) {
       // 他製品（Leaguru・レジあと等）の解約。推し通知とは無関係なので受け流す
       console.log('推し通知以外の解約のためスキップ:', sub.id);
       return res.json({ received: true });
@@ -124,3 +129,4 @@ module.exports = async function handler(req, res) {
 };
 
 module.exports.config = { api: { bodyParser: false } };
+module.exports.PRODUCT = PRODUCT;
