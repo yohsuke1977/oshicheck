@@ -68,6 +68,11 @@
   "planFree": { "message": "Free plan" },
   "authEnterBoth": { "message": "Enter your email and password" },
   "authProcessing": { "message": "Processing..." },
+  "btnResetPw": { "message": "Forgot your password?" },
+  "authEnterEmail": { "message": "Enter your email first, then press this again" },
+  "authResetSent": { "message": "If that email is registered, we have sent a reset link. Please check your spam folder too" },
+  "authSignInAgain": { "message": "Your session has expired. Please sign in again" },
+  "alertTokenRetry": { "message": "We could not verify your sign-in. Please try again in a little while." },
   "alertLoginForPro": { "message": "Please sign in to upgrade to Pro." },
 
   "fbTitle": { "message": "Feedback" },

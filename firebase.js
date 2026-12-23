@@ -36,9 +36,28 @@ async function fbSignIn(email, password) {
   return data;
 }
 
+// パスワード再設定メールを送る（Issue #30）。文面の言語は X-Firebase-Locale で決まる。
+// 登録の無いアドレスでも成功として扱う（登録の有無を他人に知らせないため。
+// Firebase 側の列挙防止が有効な間は、そもそも EMAIL_NOT_FOUND は返らない）。
+async function fbSendPasswordReset(email) {
+  const res = await fetch(`${AUTH_BASE}:sendOobCode?key=${FIREBASE_CONFIG.apiKey}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Firebase-Locale': chrome.i18n.getUILanguage().startsWith('ja') ? 'ja' : 'en'
+    },
+    body: JSON.stringify({ requestType: 'PASSWORD_RESET', email })
+  });
+  const data = await res.json();
+  if (data.error && data.error.message !== 'EMAIL_NOT_FOUND') throw new Error(_authError(data.error.message));
+}
+
 async function fbSignOut() {
   await chrome.storage.local.remove('auth');
 }
+
+// パスワードを変えた・アカウントが消えた／止められた・トークンが壊れている
+const DEAD_TOKEN_RE = /^(TOKEN_EXPIRED|USER_DISABLED|USER_NOT_FOUND|INVALID_REFRESH_TOKEN|MISSING_REFRESH_TOKEN)\b/;
 
 async function fbGetIdToken() {
   const { auth } = await chrome.storage.local.get('auth');
@@ -48,13 +67,21 @@ async function fbGetIdToken() {
   if (auth.expiresAt > Date.now() + 5 * 60 * 1000) return auth.idToken;
 
   // リフレッシュ
-  const res = await fetch(`${TOKEN_BASE}?key=${FIREBASE_CONFIG.apiKey}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: auth.refreshToken })
-  });
-  const data = await res.json();
-  if (data.error || !data.id_token) { await fbSignOut(); return null; }
+  // ログイン情報を消すのは、Firebase が「もう使えない」と答えたときだけ（Issue #30）。
+  // 通信の失敗や Firebase 側の一時的な障害で消すと、本人は何もしていないのに再ログインが要る。
+  let data;
+  try {
+    const res = await fetch(`${TOKEN_BASE}?key=${FIREBASE_CONFIG.apiKey}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: auth.refreshToken })
+    });
+    data = await res.json();
+  } catch (e) {
+    return null;
+  }
+  if (DEAD_TOKEN_RE.test(data.error?.message || '')) { await fbSignOut(); return null; }
+  if (data.error || !data.id_token) return null;
 
   const updated = { ...auth, idToken: data.id_token, refreshToken: data.refresh_token, expiresAt: Date.now() + Number(data.expires_in) * 1000 };
   await chrome.storage.local.set({ auth: updated });
@@ -195,7 +222,8 @@ function _authError(code) {
     INVALID_LOGIN_CREDENTIALS:'メールアドレスまたはパスワードが違います',
     WEAK_PASSWORD:            'パスワードは6文字以上必要です',
     INVALID_EMAIL:            'メールアドレスの形式が正しくありません',
-    TOO_MANY_ATTEMPTS_TRY_LATER: 'しばらく時間をおいて再試行してください'
+    TOO_MANY_ATTEMPTS_TRY_LATER: 'しばらく時間をおいて再試行してください',
+    RESET_PASSWORD_EXCEED_LIMIT: 'しばらく時間をおいて再試行してください'
   };
   return map[code] || `エラーが発生しました（${code}）`;
 }

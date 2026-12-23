@@ -33,6 +33,9 @@ const OFFLINE = {
   kick:        { isLive: false },
 };
 
+// sessionId … 配信ごとに変わる値（Issue #31）。拡張が「前回と別の配信か」を見分けるのに使う。
+// YouTube の videoId・ツイキャスの movieId・ニコ生/ふわっちの liveId は、それ自体が配信ごとの番号なので付けない。
+
 let twitchTokenCache = null;
 let kickTokenCache = null;
 
@@ -115,7 +118,8 @@ module.exports = async function handler(req, res) {
   ];
   // SHOWROOM/ふわっちは1フェッチで全ライブ一覧が返る → 一覧を丸ごと1キーにキャッシュ（定数コスト）
   const shared = [
-    ['showroom', 'sr:onlives', fetchShowroomLiveSet, [], buildShowroom],
+    // キー名の 2 は中身の形を変えたため（旧: キーの配列 → 新: キー→配信番号のマップ・Issue #31）
+    ['showroom', 'sr:onlives2', fetchShowroomLiveMap, {}, buildShowroom],
     ['whowatch', 'ww:onlives', fetchWhowatchLiveMap, {}, buildWhowatch],
   ];
 
@@ -383,8 +387,11 @@ async function fetchTwitch(logins) {
       }, deadline);
       const data = await res.json();
       if (!res.ok) throw httpError(res, data?.message);
-      const liveSet = new Set((data.data || []).map(s => s.user_login.toLowerCase()));
-      for (const l of chunk) result[l] = { isLive: liveSet.has(l.toLowerCase()) };
+      const liveIds = new Map((data.data || []).map(s => [s.user_login.toLowerCase(), s.id]));
+      for (const l of chunk) {
+        const key = l.toLowerCase();
+        result[l] = liveIds.has(key) ? { isLive: true, sessionId: liveIds.get(key) } : { isLive: false };
+      }
     } catch (e) {
       failed += chunk.length; detail ||= describe(e);
     }
@@ -495,6 +502,8 @@ async function fetch17Live(roomIds) {
       const u = data.userInfo || {};
       result[roomId] = {
         isLive: data.status === 2,
+        // roomID / liveStreamID は配信者ごとに固定。streamID は配信ごとに増える（2026-12-23に実測）
+        sessionId: data.status === 2 ? data.streamID || data.beginTime || undefined : undefined,
         name: u.displayName || u.openID || undefined,
         thumbnail: u.picture ? `https://cdn.17app.co/${u.picture}` : undefined,
       };
@@ -548,7 +557,12 @@ async function fetchKick(slugs) {
         const ch = bySlug.get(s.toLowerCase());
         // 応答に含まれなかった slug（存在しない）はオフライン
         result[s] = ch
-          ? { isLive: ch.stream?.is_live === true, title: ch.stream_title || undefined }
+          ? {
+              isLive: ch.stream?.is_live === true,
+              title: ch.stream_title || undefined,
+              // Kick は配信の番号を返さないので開始時刻で見分ける
+              sessionId: ch.stream?.is_live === true ? ch.stream.start_time || undefined : undefined,
+            }
           : { isLive: false };
       }
     } catch (e) {
@@ -577,8 +591,8 @@ async function getKickToken() {
   return data.access_token;
 }
 
-// SHOWROOM: 全ライブ一覧を1回取得し、配信中の room_url_key 配列を返す。失敗は null。
-async function fetchShowroomLiveSet() {
+// SHOWROOM: 全ライブ一覧を1回取得し、配信中の room_url_key → 配信番号（live_id）のマップを返す。失敗は null。
+async function fetchShowroomLiveMap() {
   try {
     const res = await upstream('https://www.showroom-live.com/api/live/onlives', {
       headers: { 'User-Agent': 'Mozilla/5.0' }
@@ -586,13 +600,13 @@ async function fetchShowroomLiveSet() {
     if (!res.ok) throw httpError(res);
     const data = await res.json();
     if (!Array.isArray(data?.onlives)) throw new Error('onlives is not an array');
-    const liveKeys = [];
+    const liveMap = {};
     for (const genre of data.onlives) {
       for (const live of genre.lives || []) {
-        if (live.room_url_key) liveKeys.push(live.room_url_key);
+        if (live.room_url_key) liveMap[live.room_url_key] = live.live_id ?? null;
       }
     }
-    return liveKeys;
+    return liveMap;
   } catch (e) {
     warnFetch('showroom', 1, 1, describe(e));
     return null;
@@ -603,9 +617,11 @@ async function fetchShowroomLiveSet() {
 // 比べる前に捨てる。返すキーは拡張が突き合わせに使うので、元の文字列のまま。
 const stripQuery = (s) => String(s).replace(/[?#].*$/, '');
 
-function buildShowroom(liveKeys, roomUrlKeys) {
-  const liveSet = new Set(liveKeys);
-  return Object.fromEntries(roomUrlKeys.map(k => [k, { isLive: liveSet.has(stripQuery(k).replace(/\/$/, '')) }]));
+function buildShowroom(liveMap, roomUrlKeys) {
+  return Object.fromEntries(roomUrlKeys.map(k => {
+    const key = stripQuery(k).replace(/\/$/, '');
+    return [k, Object.hasOwn(liveMap, key) ? { isLive: true, sessionId: liveMap[key] ?? undefined } : { isLive: false }];
+  }));
 }
 
 // ふわっち: 全ライブ一覧を1回取得し、user_path → {liveId,name,thumbnail} のマップを返す。失敗は null。

@@ -68,6 +68,11 @@
   "planFree": { "message": "無料プラン" },
   "authEnterBoth": { "message": "メールアドレスとパスワードを入力してください" },
   "authProcessing": { "message": "処理中..." },
+  "btnResetPw": { "message": "パスワードを忘れた方" },
+  "authEnterEmail": { "message": "メールアドレスを入力してから、もう一度押してください" },
+  "authResetSent": { "message": "登録があれば、再設定メールを送りました。届かないときは迷惑メールもご確認ください" },
+  "authSignInAgain": { "message": "ログインの有効期限が切れました。もう一度ログインしてください" },
+  "alertTokenRetry": { "message": "ログイン情報を確認できませんでした。少し時間をおいて、もう一度お試しください。" },
   "alertLoginForPro": { "message": "Proプランへのアップグレードにはログインが必要です。" },
 
   "fbTitle": { "message": "フィードバック" },

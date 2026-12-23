@@ -94,7 +94,7 @@ async function runCheck() {
   const { channels = [] } = await chrome.storage.local.get('channels');
   if (!channels.length) return;
 
-  const prev = Object.fromEntries(channels.map(ch => [ch.id, ch.isLive]));
+  const prev = new Map(channels.map(ch => [ch.id, ch]));
   const updated = JSON.parse(JSON.stringify(channels));
 
   // ソートしておくと、同じチャンネル集合なら並び順に関わらずクエリが一致し
@@ -138,13 +138,13 @@ async function runCheck() {
         if (s) { ch.isLive = s.isLive; ch.liveVideoId = s.videoId; ch.lastChecked = Date.now(); }
       } else if (ch.platform === 'twitch') {
         const s = data.twitch?.[ch.channelId];
-        if (s) { ch.isLive = s.isLive; ch.lastChecked = Date.now(); }
+        if (s) { ch.isLive = s.isLive; ch.sessionId = s.sessionId; ch.lastChecked = Date.now(); }
       } else if (ch.platform === 'twitcasting') {
         const s = data.twitcasting?.[ch.channelId];
         if (s) { ch.isLive = s.isLive; ch.movieId = s.movieId; ch.lastChecked = Date.now(); }
       } else if (ch.platform === 'showroom') {
         const s = data.showroom?.[ch.channelId];
-        if (s) { ch.isLive = s.isLive; ch.lastChecked = Date.now(); }
+        if (s) { ch.isLive = s.isLive; ch.sessionId = s.sessionId; ch.lastChecked = Date.now(); }
       } else if (ch.platform === 'whowatch') {
         const s = data.whowatch?.[ch.channelId];
         if (s) {
@@ -167,18 +167,24 @@ async function runCheck() {
         const s = data['17live']?.[ch.channelId];
         if (s) {
           ch.isLive = s.isLive;
+          ch.sessionId = s.sessionId;
           ch.lastChecked = Date.now();
           if (s.name && s.name !== ch.channelId) ch.name = s.name;
           if (s.thumbnail) ch.thumbnail = s.thumbnail;
         }
       } else if (ch.platform === 'kick') {
         const s = data.kick?.[ch.channelId];
-        if (s) { ch.isLive = s.isLive; ch.lastChecked = Date.now(); }
+        if (s) { ch.isLive = s.isLive; ch.sessionId = s.sessionId; ch.lastChecked = Date.now(); }
       }
     }
   } catch (e) {
     console.error('Status check failed:', e);
     return;
+  }
+
+  const toNotify = new Set();
+  for (const ch of updated) {
+    if (updateSession(prev.get(ch.id), ch)) toNotify.add(ch.id);
   }
 
   // 問い合わせを待つ間に設定画面で追加・削除されていることがある（Issue #20）。
@@ -196,7 +202,7 @@ async function runCheck() {
   });
 
   for (const ch of merged) {
-    if (byId.has(ch.id) && ch.isLive && !prev[ch.id]) await sendNotification(ch);
+    if (toNotify.has(ch.id)) await sendNotification(ch);
   }
 
   // バッジでライブ中件数を表示
@@ -212,7 +218,34 @@ async function runCheck() {
 }
 
 // checkAllChannels が書き換える項目（配信状態と、サーバーが返す表示名・アイコン）
-const STATUS_FIELDS = ['isLive', 'liveVideoId', 'movieId', 'liveId', 'lastChecked', 'name', 'thumbnail'];
+const STATUS_FIELDS = ['isLive', 'liveVideoId', 'movieId', 'liveId', 'sessionId', 'seenSessions', 'lastChecked', 'name', 'thumbnail'];
+
+// 通知するかを決め、見た配信の番号を ch.seenSessions に残す（Issue #31）。
+// 以前は「配信なし → 配信中」の変化だけを見ていたので、配信中にPCを閉じて次に開いたとき
+// 別の配信が始まっていると、前回も今回も「配信中」で通知が鳴らなかった。配信の番号が変わったときも鳴らす。
+// - 番号を1つも記録していないとき（この版への更新直後など）は、鳴らさず記録だけする
+// - 直近の数件を覚えておく。YouTube で2枠を同時に配信している人は、片方が終わると
+//   もう片方の番号に戻ることがあり、直前の1件だけだと鳴らし終えた配信でもう一度鳴る
+// - ツイキャスは続けて枠を取り直すことがある。番号が変わるたびに鳴らすと連続枠で鳴り続けるので、
+//   前回の確認から時間が空いたとき（PCを閉じていたとき）だけ番号を比べる
+const MAX_SEEN_SESSIONS = 5;
+const TWITCASTING_GAP_MS = 60 * 60_000;
+function updateSession(before, ch) {
+  if (!ch.isLive) return false;
+  const raw = { youtube: ch.liveVideoId, twitcasting: ch.movieId, whowatch: ch.liveId, niconico: ch.liveId }[ch.platform] ?? ch.sessionId;
+  const session = raw ? String(raw) : null;
+
+  if (!before.isLive) {
+    ch.seenSessions = session ? [session] : [];
+    return true;
+  }
+  const seen = before.seenSessions ?? [];
+  if (!session || seen.includes(session)) return false;
+  ch.seenSessions = [...seen, session].slice(-MAX_SEEN_SESSIONS);
+  if (!seen.length) return false;
+  if (ch.platform === 'twitcasting') return ch.lastChecked - (before.lastChecked ?? 0) >= TWITCASTING_GAP_MS;
+  return true;
+}
 
 async function sendNotification(channel) {
   sendEvent('live_notify', { platform: channel.platform });

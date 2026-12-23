@@ -144,6 +144,24 @@ async function syncFromFirestore(uid) {
 document.getElementById('signInBtn').addEventListener('click', () => handleAuth(false));
 document.getElementById('signUpBtn').addEventListener('click', () => handleAuth(true));
 
+// パスワードの再設定（Issue #30）。登録の有無が他人に分からないよう、結果の文は常に同じにする
+document.getElementById('resetPwBtn').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  const email = document.getElementById('authEmail').value.trim();
+  if (!email) return setAuthMsg(t('authEnterEmail'), 'error');
+
+  btn.disabled = true;
+  setAuthMsg(t('authProcessing'), '');
+  try {
+    await fbSendPasswordReset(email);
+    setAuthMsg(t('authResetSent'), 'success');
+  } catch (err) {
+    setAuthMsg(err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
 document.getElementById('signOutBtn').addEventListener('click', async () => {
   await fbSignOut();
   await chrome.storage.local.remove('plan');
@@ -332,6 +350,15 @@ function safeUrl(url) {
   return escHtml(url);
 }
 
+// ログイン情報を確かめられなかったとき。無効になっていればログイン欄に戻し、
+// 一時的な失敗なら時間をおいてもらう（空のトークンで決済ページを開かない）
+async function handleMissingToken() {
+  if (await fbGetCurrentUser()) return alert(t('alertTokenRetry'));
+  showSignedOut();
+  setAuthMsg(t('authSignInAgain'), 'error');
+  document.getElementById('authEmail').focus();
+}
+
 document.getElementById('upgradeBtn')?.addEventListener('click', async () => {
   sendEvent('upgrade_click');
   const user = await fbGetCurrentUser();
@@ -340,6 +367,7 @@ document.getElementById('upgradeBtn')?.addEventListener('click', async () => {
     return;
   }
   const idToken = await fbGetIdToken();
+  if (!idToken) return handleMissingToken();
   const url = `https://oshicheck.vercel.app/api/create-checkout?token=${encodeURIComponent(idToken)}`;
   chrome.tabs.create({ url });
 });
@@ -348,6 +376,7 @@ document.getElementById('managePlanBtn')?.addEventListener('click', async () => 
   const user = await fbGetCurrentUser();
   if (!user) return;
   const idToken = await fbGetIdToken();
+  if (!idToken) return handleMissingToken();
   const url = `https://oshicheck.vercel.app/api/portal?token=${encodeURIComponent(idToken)}`;
   chrome.tabs.create({ url });
 });
