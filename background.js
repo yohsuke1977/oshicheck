@@ -8,6 +8,10 @@ const POLL_MINUTES = 10;
 // 離席（idle）判定のしきい値と、離席中の実効ポーリング間隔
 const IDLE_THRESHOLD_SEC = 600;
 const IDLE_POLL_MINUTES = 30;
+// PCに戻ったときの確認に失敗したら、少し待って1回だけやり直すためのタイマー
+const RETRY_ALARM = 'oshicheck-return-retry';
+// 開いたままのブラウザにも別のPCでの追加・削除が届くよう、これだけ空いたら巡回のついでに同期する
+const SYNC_INTERVAL_MS = 6 * 60 * 60_000;
 
 // 巡回タイマーが無ければ作る（Issue #28）。
 // タイマーはふつう拡張の更新まで残るが保証は無く、ブラウザの再起動で消えることがある（Chrome の公式ドキュメント）。
@@ -31,14 +35,44 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 chrome.runtime.onStartup.addListener(async () => {
   // ブラウザ起動時にプランを読み直す。設定画面を開かない人でも、解約・昇格がここで反映される（Issue #17）
   await fsRefreshPlan();
+  // 別のPCで足した・消したチャンネルを、確認の前に反映する（Issue #32）
+  await syncChannels();
   await checkAllChannels();
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === RETRY_ALARM) {
+    if (await isCheckStale() && !(await isPollSkippable())) await checkAllChannels();
+    return;
+  }
   if (alarm.name !== ALARM_NAME) return;
   if (await isPollSkippable()) return;
+  await syncIfOld();
   await checkAllChannels();
 });
+
+async function syncIfOld() {
+  const { auth, syncState } = await chrome.storage.local.get(['auth', 'syncState']);
+  if (!auth) return;
+  const last = syncState?.uid === auth.uid ? syncState.lastSync : 0;
+  if (Date.now() - last >= SYNC_INTERVAL_MS) await syncChannels();
+}
+
+// ロックや離席からPCに戻ったら、次の巡回を待たずに確認する（Issue #33）。
+// 留守中の巡回は飛ばしているので、これが無いと戻ってから最大10分、通知もバッジも古いままになる。
+// 前回の確認から POLL_MINUTES たっているときだけ動かす（短い離席のたびに問い合わせを増やさない）。
+chrome.idle.setDetectionInterval(IDLE_THRESHOLD_SEC);
+chrome.idle.onStateChanged.addListener(async (state) => {
+  if (state !== 'active' || !(await isCheckStale())) return;
+  await checkAllChannels();
+  // スリープから戻った直後はネットがまだつながっていないことがある。lastChecked は成功時にしか進まない
+  if (await isCheckStale()) await chrome.alarms.create(RETRY_ALARM, { delayInMinutes: 0.5 });
+});
+
+async function isCheckStale() {
+  const { channels = [], lastChecked = 0 } = await chrome.storage.local.get(['channels', 'lastChecked']);
+  return channels.length > 0 && Date.now() - lastChecked >= POLL_MINUTES * 60_000;
+}
 
 // 画面ロック中はポーリングしない。離席中（入力なしが続く）は間隔をIDLE_POLL_MINUTESまで延ばす。
 // どちらも「通知を見る人がいない時間帯のサーバーコスト」を削る目的。判定に失敗したら通常通り実行。
@@ -192,18 +226,21 @@ async function runCheck() {
   // その一覧を土台に配信状態の項目だけを id で突き合わせて上書きする。
   // 間に削除されたものは書かず（通知もしない）、間に追加されたものはそのまま残す。
   const byId = new Map(updated.map(ch => [ch.id, ch]));
-  const { channels: latest = [] } = await chrome.storage.local.get('channels');
-  const merged = latest.map(ch => {
-    const u = byId.get(ch.id);
-    if (!u) return ch;
-    const m = { ...ch };
-    for (const k of STATUS_FIELDS) if (k in u) m[k] = u[k];
-    return m;
+  const merged = await withStore(async () => {
+    const { channels: latest = [] } = await chrome.storage.local.get('channels');
+    const list = latest.map(ch => {
+      const u = byId.get(ch.id);
+      if (!u) return ch;
+      const m = { ...ch };
+      for (const k of STATUS_FIELDS) if (k in u) m[k] = u[k];
+      return m;
+    });
+    for (const ch of list) {
+      if (toNotify.has(ch.id)) await sendNotification(ch);
+    }
+    await chrome.storage.local.set({ channels: list, lastChecked: Date.now() });
+    return list;
   });
-
-  for (const ch of merged) {
-    if (toNotify.has(ch.id)) await sendNotification(ch);
-  }
 
   // バッジでライブ中件数を表示
   const liveCount = merged.filter(ch => ch.isLive).length;
@@ -213,8 +250,6 @@ async function runCheck() {
   } else {
     chrome.action.setBadgeText({ text: '' });
   }
-
-  await chrome.storage.local.set({ channels: merged, lastChecked: Date.now() });
 }
 
 // checkAllChannels が書き換える項目（配信状態と、サーバーが返す表示名・アイコン）

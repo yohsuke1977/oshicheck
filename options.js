@@ -16,6 +16,12 @@ async function init() {
   await initAuth();
 }
 
+// 巡回や同期（background.js）が一覧を書き換えたら描き直す。
+// 古い表示のままだと、同期で id が変わったチャンネルの「×」が効かない
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.channels) renderChannelList(changes.channels.newValue || []);
+});
+
 // ── 認証 ──────────────────────────────────────────────────────────────────────
 
 async function initAuth() {
@@ -24,6 +30,7 @@ async function initAuth() {
     // まず手元の値で描画し、サーバーのプランが違っていたら描き直す（通信を待たせない）
     await showSignedIn(user);
     await refreshPlanAndRerender();
+    await syncChannels();
   } else {
     showSignedOut();
   }
@@ -90,55 +97,13 @@ async function handleAuth(isSignUp) {
     const plan = await fsGetPlan(user.localId);
     await chrome.storage.local.set({ plan });
 
-    // チャンネル同期（Firestore → local）
-    await syncFromFirestore(user.localId);
+    await syncChannels();
 
     await showSignedIn({ email: user.email });
     sendEvent(isSignUp ? 'sign_up' : 'sign_in');
   } catch (e) {
     setAuthMsg(e.message, 'error');
   }
-}
-
-// ログイン時に手元とクラウドの一覧を足し合わせる（Issue #23）。
-// 以前はクラウドに1件でもあると手元を丸ごと置き換えていたので、ログインしていない間に
-// このPCで足したチャンネルが黙って消え、配信状態も全部「配信なし」に戻って二重通知が鳴った。
-// - 同じチャンネル（サイト＋チャンネルID）は手元のものを残す。配信状態を保つため。
-//   id だけはクラウドに合わせる。違うままだと、後でこのPCで消してもクラウドのものが消えない
-// - クラウドにしか無いものは足す。手元にしか無いものはクラウドにも送る
-// - ログアウト中に手元で消したものはクラウドから復活する。消える事故より害が小さいのでこちらを取る
-// - 無料プランで5件を超えても全部残す（追加だけ止まる。Pro が切れたときと同じ扱い）
-// - クラウドが読めなかったときは何もしない（手元をそのまま使う）
-async function syncFromFirestore(uid) {
-  const remoteChannels = await fsGetChannels(uid);
-  if (!remoteChannels) return;
-
-  const keyOf = (ch) => `${ch.platform}:${ch.channelId}`;
-  const remoteByKey = new Map();
-  for (const ch of remoteChannels) if (!remoteByKey.has(keyOf(ch))) remoteByKey.set(keyOf(ch), ch);
-
-  // 上の通信を待つ間に巡回が配信状態を書いていることがあるので、書く直前に読む（#20 と同じ）
-  const { channels: local = [] } = await chrome.storage.local.get('channels');
-  const localKeys = new Set();
-  const merged = [];
-  const toUpload = [];
-  for (const ch of local) {
-    const k = keyOf(ch);
-    if (localKeys.has(k)) continue;
-    localKeys.add(k);
-    const remote = remoteByKey.get(k);
-    if (remote) {
-      merged.push({ ...ch, id: remote.id });
-    } else {
-      merged.push(ch);
-      toUpload.push(ch);
-    }
-  }
-  for (const [k, ch] of remoteByKey) if (!localKeys.has(k)) merged.push(ch);
-
-  await chrome.storage.local.set({ channels: merged });
-  renderChannelList(merged);
-  for (const ch of toUpload) await fsSaveChannel(uid, ch);
 }
 
 document.getElementById('signInBtn').addEventListener('click', () => handleAuth(false));
@@ -246,19 +211,19 @@ document.getElementById('confirmBtn').addEventListener('click', async () => {
     liveVideoId: null,
     lastChecked: null
   };
-  // Firestore同期
-  const user = await fbGetCurrentUser();
-  if (user) await fsSaveChannel(user.uid, newChannel);
-
   sendEvent('channel_add', { platform: newChannel.platform });
 
-  // 上の通信を待つ間に、巡回（background.js）が配信状態を書いていることがある。
-  // 最初に読んだ一覧で書くとそれを古い状態に戻し、同じ配信の通知が次の巡回でもう一度鳴る（Issue #20）。
-  // だから書く直前に読み直し、その一覧に足す。
-  const { channels: latest = [] } = await chrome.storage.local.get('channels');
-  const dup = latest.some(ch => ch.platform === newChannel.platform && ch.channelId === newChannel.channelId);
-  if (!dup) latest.push(newChannel);
-  await chrome.storage.local.set({ channels: latest });
+  // 巡回（background.js）や同期も一覧を書くので、書く直前に読み直して足す（Issue #20）
+  const latest = await withStore(async () => {
+    const { channels: list = [] } = await chrome.storage.local.get('channels');
+    if (!list.some(ch => channelKey(ch) === channelKey(newChannel))) {
+      list.push(newChannel);
+      await noteChannelAdded(newChannel);
+      await chrome.storage.local.set({ channels: list });
+    }
+    return list;
+  });
+  syncChannels();   // クラウドへ送る。待たない（失敗しても次の同期で送り直す）
   pendingChannel = null;
   hidePreview();
   clearStatus();
@@ -307,15 +272,17 @@ async function renderChannelList(channels) {
 }
 
 async function removeChannel(id) {
-  const { channels = [] } = await chrome.storage.local.get('channels');
-  const updated = channels.filter(ch => ch.id !== id);
-  await chrome.storage.local.set({ channels: updated });
-
-  // Firestore同期
-  const user = await fbGetCurrentUser();
-  if (user) await fsDeleteChannel(user.uid, id);
-
+  const updated = await withStore(async () => {
+    const { channels = [] } = await chrome.storage.local.get('channels');
+    const target = channels.find(ch => ch.id === id);
+    if (!target) return channels;
+    const rest = channels.filter(ch => ch.id !== id);
+    await noteChannelRemoved(target);
+    await chrome.storage.local.set({ channels: rest });
+    return rest;
+  });
   renderChannelList(updated);
+  syncChannels();   // クラウドからも消す。待たない（失敗しても次の同期で消し直す）
 }
 
 // ── UI helpers ────────────────────────────────────────────────────────────────

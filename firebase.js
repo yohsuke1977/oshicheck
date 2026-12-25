@@ -10,6 +10,9 @@ const AUTH_BASE = 'https://identitytoolkit.googleapis.com/v1/accounts';
 const TOKEN_BASE = 'https://securetoken.googleapis.com/v1/token';
 const FS_BASE = () => `https://firestore.googleapis.com/v1/projects/${FIREBASE_CONFIG.projectId}/databases/(default)/documents`;
 
+// 1回の問い合わせを待つ上限。同期が終わらないと、起動時の配信確認も始まらない
+const FS_TIMEOUT_MS = 10_000;
+
 // ── Auth ─────────────────────────────────────────────────────────────────────
 
 async function fbSignUp(email, password) {
@@ -74,7 +77,8 @@ async function fbGetIdToken() {
     const res = await fetch(`${TOKEN_BASE}?key=${FIREBASE_CONFIG.apiKey}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: auth.refreshToken })
+      body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: auth.refreshToken }),
+      signal: AbortSignal.timeout(FS_TIMEOUT_MS)
     });
     data = await res.json();
   } catch (e) {
@@ -95,45 +99,198 @@ async function fbGetCurrentUser() {
 
 // ── Firestore ─────────────────────────────────────────────────────────────────
 
-// 読めなかったとき（トークン・通信・権限の失敗）は null を返す。
-// 空の配列は「クラウドに1件も無い」の意味だけに使う（Issue #23）。
+// 全件読めたときだけ配列を返す。途中で1回でも失敗したら null（Issue #23・#32）。
+// 空の配列は「クラウドに1件も無い」の意味だけに使う。一部しか読めていない一覧を返すと、
+// 同期が「別のPCで消された」と取り違えて手元のチャンネルを消してしまう。
 async function fsGetChannels(uid) {
   const idToken = await fbGetIdToken();
   if (!idToken) return null;
 
-  let data;
+  const docs = [];
+  let pageToken = '';
   try {
-    const res = await fetch(`${FS_BASE()}/users/${uid}/channels`, {
-      headers: { 'Authorization': `Bearer ${idToken}` }
-    });
-    if (!res.ok) return null;
-    data = await res.json();
+    for (let page = 0; page < 20; page++) {
+      const params = new URLSearchParams({ pageSize: '300' });
+      if (pageToken) params.set('pageToken', pageToken);
+      const res = await fetch(`${FS_BASE()}/users/${uid}/channels?${params}`, {
+        headers: { 'Authorization': `Bearer ${idToken}` },
+        signal: AbortSignal.timeout(FS_TIMEOUT_MS)
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      docs.push(...(data.documents || []));
+      if (!data.nextPageToken) return docs.map(_docToChannel);
+      pageToken = data.nextPageToken;
+    }
   } catch (e) {
-    return null;
+    // 下の null へ
   }
-  if (!data.documents) return [];
-
-  return data.documents.map(_docToChannel);
+  return null;
 }
 
+// 保存・削除は、クラウドが受け付けたと確かめられたときだけ true を返す
 async function fsSaveChannel(uid, channel) {
-  const idToken = await fbGetIdToken();
-  if (!idToken) return;
-
-  await fetch(`${FS_BASE()}/users/${uid}/channels/${channel.id}`, {
-    method: 'PATCH',
-    headers: { 'Authorization': `Bearer ${idToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ fields: _channelToDoc(channel) })
-  });
+  return _fsWrite(uid, channel.id, { method: 'PATCH', body: JSON.stringify({ fields: _channelToDoc(channel) }) });
 }
 
 async function fsDeleteChannel(uid, channelId) {
-  const idToken = await fbGetIdToken();
-  if (!idToken) return;
+  return _fsWrite(uid, channelId, { method: 'DELETE' });
+}
 
-  await fetch(`${FS_BASE()}/users/${uid}/channels/${channelId}`, {
-    method: 'DELETE',
-    headers: { 'Authorization': `Bearer ${idToken}` }
+async function _fsWrite(uid, docId, opts) {
+  const idToken = await fbGetIdToken();
+  if (!idToken) return false;
+  try {
+    const res = await fetch(`${FS_BASE()}/users/${uid}/channels/${docId}`, {
+      ...opts,
+      headers: { 'Authorization': `Bearer ${idToken}`, 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(FS_TIMEOUT_MS)
+    });
+    return res.ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+// ── チャンネルの同期（Issue #23・#32） ────────────────────────────────────────
+//
+// 手元の一覧とクラウドの一覧をそろえる。クラウドへの保存・削除はすべてここを通す。
+// 呼ぶのは、ログイン時・ブラウザ起動時・設定画面を開いたとき・チャンネルの追加と削除の直後・
+// 前回の同期から6時間たった巡回のとき。
+//
+// chrome.storage.local の syncState:
+//   uid      … どのアカウントの記録か。違うアカウントでログインしたら捨てる
+//              （残すと「前のアカウントのクラウドにはあった」チャンネルを消してしまう）
+//   known    … クラウドにあると確かめたチャンネルのキー。これがあるのにクラウドに無ければ、別のPCで消された
+//   deleted  … このPCで消したが、クラウドからはまだ消せていないチャンネルのキー。送れるまで毎回やり直す
+//   lastSync … 最後に同期できた時刻
+//
+// 決まりごと:
+// - 同じチャンネル（サイト＋チャンネルID）は手元のものを残す。配信状態を保つため。id だけクラウドに合わせる
+// - known が無いチャンネルは、このPCで足してまだ送れていないものとして送る。
+//   この版への更新直後は known が空なので、初回は消さずに足し合わせるだけになる
+// - 無料プランで5件を超えても全部残す（追加だけ止まる）
+// - ログアウト中に手元で消したものは、次のログインでクラウドから戻る
+//   （共用PCの片付けで消したときに、ほかのPCの分まで消さないため）
+// - クラウドを全件読めなかったときは何もしない
+
+const channelKey = (ch) => `${ch.platform}:${ch.channelId}`;
+
+// channels と syncState の「読んで→直して→書く」は必ずこの中で行う。
+// 設定画面と background が同時に書くと、後から書いたほうがもう片方の変更を消してしまう。
+// 中で通信を待たないこと（ほかの画面の操作が止まる）。
+const withStore = (fn) => navigator.locks.request('oshi-store', fn);
+
+const _emptySync = (uid) => ({ uid, known: [], deleted: [], lastSync: 0 });
+
+// このPCで足した／消したことを記録する。withStore の中で呼ぶ
+async function noteChannelAdded(ch) {
+  const { syncState } = await chrome.storage.local.get('syncState');
+  if (!syncState) return;
+  const k = channelKey(ch);
+  await chrome.storage.local.set({ syncState: {
+    ...syncState,
+    known: syncState.known.filter(x => x !== k),
+    deleted: syncState.deleted.filter(x => x !== k)
+  } });
+}
+
+async function noteChannelRemoved(ch) {
+  const { auth, syncState } = await chrome.storage.local.get(['auth', 'syncState']);
+  if (!auth?.uid) return;
+  const st = syncState?.uid === auth.uid ? syncState : _emptySync(auth.uid);
+  const k = channelKey(ch);
+  await chrome.storage.local.set({ syncState: {
+    ...st,
+    known: st.known.filter(x => x !== k),
+    deleted: [...new Set([...st.deleted, k])]
+  } });
+}
+
+// 戻り値: 同期できたら true。ログインしていない・読めなかったときは false（手元はそのまま）
+function syncChannels() {
+  return navigator.locks.request('oshi-sync', async () => {
+    try {
+      return await _syncChannels();
+    } catch (e) {
+      console.error('同期に失敗:', e);
+      return false;
+    }
+  });
+}
+
+async function _syncChannels() {
+  const { auth } = await chrome.storage.local.get('auth');
+  const uid = auth?.uid;
+  if (!uid) return false;
+  const remote = await fsGetChannels(uid);
+  if (!remote) return false;
+
+  const docIds = new Map();       // キー → クラウドのドキュメントid（同じチャンネルが2つ入っていることがある）
+  const remoteByKey = new Map();
+  for (const ch of remote) {
+    if (!ch.platform || !ch.channelId) continue;
+    const k = channelKey(ch);
+    if (!remoteByKey.has(k)) remoteByKey.set(k, ch);
+    docIds.set(k, [...(docIds.get(k) || []), ch.id]);
+  }
+
+  const plan = await withStore(async () => {
+    const now = await chrome.storage.local.get(['auth', 'channels', 'syncState']);
+    if (now.auth?.uid !== uid) return null;   // 読んでいる間にログアウト・切り替えがあった
+    const st = now.syncState?.uid === uid ? now.syncState : _emptySync(uid);
+    const known = new Set(st.known);
+    const deleted = new Set(st.deleted);
+
+    const seen = new Set();
+    const merged = [];
+    const toUpload = [];
+    for (const ch of now.channels || []) {
+      const k = channelKey(ch);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const r = deleted.has(k) ? undefined : remoteByKey.get(k);
+      if (r) merged.push({ ...ch, id: r.id });
+      else if (!known.has(k)) { merged.push(ch); toUpload.push(ch); }
+      // known なのにクラウドに無い → 別のPCで消された。手元からも消す
+    }
+    for (const [k, ch] of remoteByKey) if (!seen.has(k) && !deleted.has(k)) merged.push(ch);
+
+    await chrome.storage.local.set({
+      channels: merged,
+      syncState: {
+        uid,
+        known: [...remoteByKey.keys()].filter(k => !deleted.has(k)),
+        deleted: [...deleted],
+        lastSync: Date.now()
+      }
+    });
+    return { toUpload, toDelete: [...deleted] };
+  });
+  if (!plan) return false;
+
+  for (const k of plan.toDelete) {
+    let ok = true;
+    for (const id of docIds.get(k) || []) ok = (await fsDeleteChannel(uid, id)) && ok;
+    if (ok) await _updateSync(uid, st => ({ ...st, deleted: st.deleted.filter(x => x !== k) }));
+  }
+  for (const ch of plan.toUpload) {
+    const k = channelKey(ch);
+    const { channels = [] } = await chrome.storage.local.get('channels');
+    if (!channels.some(c => c.id === ch.id)) continue;   // 送る前に消された
+    if (!(await fsSaveChannel(uid, ch))) continue;       // 次の同期で送り直す
+    // 送っている間に消されていたら known にしない（deleted に入っているので次の同期で消える）
+    await _updateSync(uid, (st, chs) =>
+      chs.some(c => c.id === ch.id) ? { ...st, known: [...new Set([...st.known, k])] } : st);
+  }
+  return true;
+}
+
+function _updateSync(uid, fn) {
+  return withStore(async () => {
+    const { syncState, channels = [] } = await chrome.storage.local.get(['syncState', 'channels']);
+    if (syncState?.uid !== uid) return;
+    await chrome.storage.local.set({ syncState: fn(syncState, channels) });
   });
 }
 
