@@ -97,8 +97,9 @@ async function isPollSkippable() {
 async function openFromNotification(notifId, via) {
   if (!notifId.startsWith('live-')) return;
   const { channels = [] } = await chrome.storage.local.get('channels');
-  const channelId = notifId.replace(/^live-/, '').replace(/-\d+$/, '');
-  const channel = channels.find(ch => ch.id === channelId);
+  // v0.2.10 までに出した通知は id で作ってあるので、どちらでも探せるようにする
+  const key = notifId.replace(/^live-/, '').replace(/-\d+$/, '');
+  const channel = channels.find(ch => channelKey(ch) === key || ch.id === key);
   const url = channel && getStreamUrl(channel);
   if (url) {
     chrome.tabs.create({ url });
@@ -119,13 +120,41 @@ chrome.notifications.onButtonClicked.addListener((notifId, btnIdx) => {
 // 確認中にもう一度呼ばれたら、新しく始めず、走っている確認の終わりを待つだけにする。
 // service worker が止まると目印も消えるが、そのときは確認も止まっているので困らない。
 let inflightCheck = null;
+let checkingKeys = new Set();   // 直近の確認が対象にしたチャンネル
 function checkAllChannels() {
   inflightCheck ??= runCheck().finally(() => { inflightCheck = null; });
   return inflightCheck;
 }
 
+// 一覧が変わったら、次の巡回を待たずに反映する（Issue #35）。
+// 設定画面での追加・削除だけでなく、ログイン時や別のPCから同期で届いた分もここを通る。
+// - アイコンの数字はいつも一覧に合わせる（削除したとき。最後の1件を消したときも消える）
+// - 増えたチャンネルがあれば確認する。走っている確認に間に合わなかったときは、終わってからもう1回
+chrome.storage.onChanged.addListener(async (changes, area) => {
+  if (area !== 'local' || !changes.channels) return;
+  const list = changes.channels.newValue || [];
+  updateBadge(list);
+
+  const before = new Set((changes.channels.oldValue || []).map(channelKey));
+  const added = list.map(channelKey).filter(k => !before.has(k));
+  if (!added.length) return;
+  if (inflightCheck) {
+    await inflightCheck;
+    if (added.every(k => checkingKeys.has(k))) return;
+  }
+  await checkAllChannels();
+});
+
+// バッジでライブ中件数を表示
+function updateBadge(channels) {
+  const liveCount = channels.filter(ch => ch.isLive).length;
+  chrome.action.setBadgeText({ text: liveCount ? String(liveCount) : '' });
+  if (liveCount) chrome.action.setBadgeBackgroundColor({ color: '#eb0400' });
+}
+
 async function runCheck() {
   const { channels = [] } = await chrome.storage.local.get('channels');
+  checkingKeys = new Set(channels.map(channelKey));
   if (!channels.length) return;
 
   const prev = new Map(channels.map(ch => [ch.id, ch]));
@@ -218,38 +247,33 @@ async function runCheck() {
 
   const toNotify = new Set();
   for (const ch of updated) {
-    if (updateSession(prev.get(ch.id), ch)) toNotify.add(ch.id);
+    if (updateSession(prev.get(ch.id), ch)) toNotify.add(channelKey(ch));
   }
 
   // 問い合わせを待つ間に設定画面で追加・削除されていることがある（Issue #20）。
   // 最初に読んだ一覧をそのまま書き戻すとその操作が消えるので、書く直前に読み直し、
-  // その一覧を土台に配信状態の項目だけを id で突き合わせて上書きする。
+  // その一覧を土台に配信状態の項目だけを突き合わせて上書きする。
+  // 突き合わせは id ではなくチャンネルで行う。ログイン中は、追加した直後の同期で id が
+  // クラウド側のものに変わることがあり、id だと確認の結果が捨てられる（Issue #35）。
   // 間に削除されたものは書かず（通知もしない）、間に追加されたものはそのまま残す。
-  const byId = new Map(updated.map(ch => [ch.id, ch]));
+  const byKey = new Map(updated.map(ch => [channelKey(ch), ch]));
   const merged = await withStore(async () => {
     const { channels: latest = [] } = await chrome.storage.local.get('channels');
     const list = latest.map(ch => {
-      const u = byId.get(ch.id);
+      const u = byKey.get(channelKey(ch));
       if (!u) return ch;
       const m = { ...ch };
       for (const k of STATUS_FIELDS) if (k in u) m[k] = u[k];
       return m;
     });
     for (const ch of list) {
-      if (toNotify.has(ch.id)) await sendNotification(ch);
+      if (toNotify.has(channelKey(ch))) await sendNotification(ch);
     }
     await chrome.storage.local.set({ channels: list, lastChecked: Date.now() });
     return list;
   });
 
-  // バッジでライブ中件数を表示
-  const liveCount = merged.filter(ch => ch.isLive).length;
-  if (liveCount > 0) {
-    chrome.action.setBadgeText({ text: String(liveCount) });
-    chrome.action.setBadgeBackgroundColor({ color: '#eb0400' });
-  } else {
-    chrome.action.setBadgeText({ text: '' });
-  }
+  updateBadge(merged);
 }
 
 // checkAllChannels が書き換える項目（配信状態と、サーバーが返す表示名・アイコン）
@@ -293,7 +317,7 @@ async function sendNotification(channel) {
     kick: 'Kick'
   }[channel.platform] ?? channel.platform;
   const url = getStreamUrl(channel);
-  chrome.notifications.create(`live-${channel.id}-${Date.now()}`, {
+  chrome.notifications.create(`live-${channelKey(channel)}-${Date.now()}`, {
     type: 'basic',
     iconUrl: chrome.runtime.getURL('icons/icon128.png'),
     title: chrome.i18n.getMessage('notifLiveTitle', [channel.name]),
