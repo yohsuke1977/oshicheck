@@ -47,13 +47,24 @@ module.exports = async function handler(req, res) {
   }
 };
 
+// @ハンドルを取り出す（Issue #34）。日本語などのハンドルもあるので、半角英数字だけに絞らない。
+// 絞ると `@abc推し` が `@abc` になり、別人のチャンネルが候補に出る。
+// URLをコピーすると日本語が %E6... の形になるので元に戻す（壊れていて戻せないときはそのまま使う）。
+function youtubeHandle(input) {
+  const m = String(input).match(/[@＠]([^\/?#&\s]+)/);
+  if (!m) return null;
+  let handle = m[1];
+  try { handle = decodeURIComponent(handle); } catch (e) {}
+  return handle.normalize('NFC');
+}
+
 async function lookupYouTube(input) {
   const key = process.env.YOUTUBE_API_KEY;
   let param;
 
-  const handleMatch = input.match(/@([\w.-]+)/);
-  if (handleMatch) {
-    param = `forHandle=%40${handleMatch[1]}`;
+  const handle = youtubeHandle(input);
+  if (handle) {
+    param = `forHandle=${encodeURIComponent('@' + handle)}`;
   } else {
     const idMatch = input.match(/(UC[\w-]{22})/);
     if (idMatch) param = `id=${idMatch[1]}`;
