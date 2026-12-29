@@ -58,17 +58,34 @@ function youtubeHandle(input) {
   return handle.normalize('NFC');
 }
 
+// 配信・動画のURLから動画の番号を取り出す（Issue #37）
+function youtubeVideoId(input) {
+  const s = String(input).trim();
+  const m = s.match(/(?:youtu\.be\/|youtube(?:-nocookie)?\.com\/(?:live|shorts|embed|v)\/)([\w-]{11})(?![\w-])/i)
+         || (/youtube\.com\/watch\?/i.test(s) && s.match(/[?&]v=([\w-]{11})(?![\w-])/));
+  return m ? m[1] : null;
+}
+
 async function lookupYouTube(input) {
   const key = process.env.YOUTUBE_API_KEY;
   let param;
 
-  const handle = youtubeHandle(input);
-  if (handle) {
+  // 動画URLを先に見る（URLの後ろに付いた @ をハンドルと取り違えないため）
+  const videoId = youtubeVideoId(input);
+  const handle = videoId ? null : youtubeHandle(input);
+  if (videoId) {
+    const vRes = await fetch(`https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${videoId}&key=${key}`);
+    const v = await vRes.json();
+    if (v.error) throw new Error(`YouTube APIエラー: ${v.error.message}`);
+    const owner = v.items?.[0]?.snippet?.channelId;
+    if (!owner) throw new Error('動画が見つかりませんでした。チャンネルのURLを入力してください');
+    param = `id=${owner}`;
+  } else if (handle) {
     param = `forHandle=${encodeURIComponent('@' + handle)}`;
   } else {
     const idMatch = input.match(/(UC[\w-]{22})/);
     if (idMatch) param = `id=${idMatch[1]}`;
-    else throw new Error('YouTubeのURL（@ハンドルまたはチャンネルID）を入力してください');
+    else throw new Error('YouTubeのURL（@ハンドル・チャンネルID・配信のURL）を入力してください');
   }
 
   const res = await fetch(
@@ -136,55 +153,48 @@ async function lookupShowroom(input) {
   };
 }
 
-async function lookupWhowatch(input) {
-  let lives = null;
-  const fetchLives = async () => {
-    if (lives) return lives;
-    const res = await fetch('https://api.whowatch.tv/lives', { headers: { 'User-Agent': 'Mozilla/5.0' } });
-    lives = await res.json();
-    return lives;
-  };
+// 入力からふわっちのID（user_path・`w:abc` の形）を取り出す（Issue #36）。
+// `https://` なし・`w%3Aabc`・プロフィールに出る `ふ:abc` の形も受け付ける。
+function whowatchPath(input) {
+  let p = stripQuery(input).replace(/^(?:https?:\/\/)?(?:[\w-]+\.)?whowatch\.tv\/(?:user|profile)\//i, '').replace(/\/$/, '');
+  try { p = decodeURIComponent(p); } catch (e) {}
+  return p.trim().replace(/^ふ:/, 'w:');
+}
 
-  // /viewer/{liveId} 形式: ライブIDからユーザーを逆引き
-  const viewerMatch = input.match(/whowatch\.tv\/viewer\/(\d+)/);
+async function fetchWhowatch(path) {
+  try {
+    const res = await fetch(`https://api.whowatch.tv/${path}`, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } catch (e) {
+    console.warn('[whowatch lookup]', e.message);
+    throw new Error('ふわっちに確認できませんでした。時間をおいてもう一度お試しください');
+  }
+}
+
+async function lookupWhowatch(input) {
+  // /viewer/{liveId} 形式: ライブIDからユーザーを逆引き（終わった配信でも引ける）
+  const viewerMatch = String(input).match(/whowatch\.tv\/viewer\/(\d+)/i);
   if (viewerMatch) {
-    const liveId = Number(viewerMatch[1]);
-    try {
-      const data = await fetchLives();
-      for (const cat of data) {
-        for (const key of ['new', 'popular']) {
-          for (const live of cat[key] || []) {
-            if (live.id === liveId) {
-              return { channelId: live.user.user_path, name: live.user.name, thumbnail: live.user.icon_url || '' };
-            }
-          }
-        }
-      }
-    } catch (e) {}
-    throw new Error('ライブが見つかりませんでした。視聴中のURLを使用してください。');
+    const u = (await fetchWhowatch(`lives/${viewerMatch[1]}`))?.live?.user;
+    if (!u?.user_path) throw new Error('ライブが見つかりませんでした。配信者のプロフィールのURLを入力してください');
+    return { channelId: u.user_path, name: u.name || u.user_path, thumbnail: u.icon_url || '' };
   }
 
-  // /user/xxx または /profile/xxx
-  const userPath = stripQuery(input)
-    .replace(/^https?:\/\/(?:www\.)?whowatch\.tv\/(?:user|profile)\//, '')
-    .replace(/\/$/, '');
+  const path = whowatchPath(input);
+  if (!path || /[\/\s]/.test(path)) {
+    throw new Error('ふわっちのユーザーURL（https://whowatch.tv/user/w:xxxxxx）を入力してください');
+  }
 
-  if (!userPath || userPath.startsWith('http')) throw new Error('URLが正しくありません');
+  // 存在しない人は 200 で {"error_code":"U-002"} が返る。それ以外の想定外の応答は「存在しない」と断定しない。
+  const u = await fetchWhowatch(`users/${encodeURIComponent(path)}/profile`);
+  if (u?.error_code === 'U-002') {
+    throw new Error('ユーザーが見つかりませんでした。ふわっちのユーザーURL（https://whowatch.tv/user/w:xxxxxx）を確認してください');
+  }
+  if (!u?.user_path) throw new Error('ふわっちに確認できませんでした。時間をおいてもう一度お試しください');
 
-  try {
-    const data = await fetchLives();
-    for (const cat of data) {
-      for (const key of ['new', 'popular']) {
-        for (const live of cat[key] || []) {
-          if (live.user?.user_path === userPath) {
-            return { channelId: userPath, name: live.user.name, thumbnail: live.user.icon_url || '' };
-          }
-        }
-      }
-    }
-  } catch (e) {}
-
-  return { channelId: userPath, name: userPath, thumbnail: '' };
+  // 入力の大文字・小文字が違っても引けるので、登録には必ず返ってきた正しい user_path を使う
+  return { channelId: u.user_path, name: u.name || u.user_path, thumbnail: u.icon_url || '' };
 }
 
 // ニコニコ生放送: 追跡単位はユーザーID（providerId）。
@@ -361,8 +371,16 @@ function decodeHtmlEntities(s) {
     .replace(/&amp;/g, '&');
 }
 
+// URLの最初の区切りまでがユーザー名。配信ページ（/abc/movie/123）のURLでもよい（Issue #37）
+function twitcastingUser(input) {
+  let u = stripQuery(input).replace(/^(?:https?:\/\/)?(?:[\w-]+\.)?twitcasting\.tv\//i, '').split('/')[0];
+  try { u = decodeURIComponent(u); } catch (e) {}
+  return u.trim();
+}
+
 async function lookupTwitcasting(input) {
-  const userId = stripQuery(input).replace(/^https?:\/\/(?:www\.)?twitcasting\.tv\//, '').replace(/\/$/, '');
+  const userId = twitcastingUser(input);
+  if (!userId || /^https?:$/i.test(userId)) throw new Error('ツイキャスのURL（https://twitcasting.tv/username）を入力してください');
   const auth = Buffer.from(
     `${process.env.TWITCASTING_CLIENT_ID}:${process.env.TWITCASTING_CLIENT_SECRET}`
   ).toString('base64');

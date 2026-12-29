@@ -657,12 +657,17 @@ async function fetchWhowatchLiveMap() {
 }
 
 function buildWhowatch(liveMap, userPaths) {
-  // URLが混入している場合に備えてパスだけ抽出
-  const cleanPaths = userPaths.map(p =>
-    stripQuery(p).replace(/^https?:\/\/(?:www\.)?whowatch\.tv\/(?:user|profile)\//, '').replace(/\/$/, '')
-  );
-  return Object.fromEntries(userPaths.map((p, i) => {
-    const info = liveMap[cleanPaths[i]];
+  // 登録側で確かめるようになる前（Issue #36）に、URLのまま・`w%3Aabc`・大文字小文字違いで
+  // 登録された人がいるので、そろえてから比べる（ふわっち側は大文字小文字を区別しない）。
+  // 返すキーは拡張が突き合わせに使うので、元の文字列のまま。
+  const clean = (p) => {
+    let s = stripQuery(p).replace(/^(?:https?:\/\/)?(?:[\w-]+\.)?whowatch\.tv\/(?:user|profile)\//i, '').replace(/\/$/, '');
+    try { s = decodeURIComponent(s); } catch (e) {}
+    return s.trim().replace(/^ふ:/, 'w:').toLowerCase();
+  };
+  const byPath = new Map(Object.entries(liveMap).map(([k, v]) => [k.toLowerCase(), v]));
+  return Object.fromEntries(userPaths.map(p => {
+    const info = byPath.get(clean(p));
     return [p, info ? { isLive: true, ...info } : { isLive: false, liveId: null }];
   }));
 }
