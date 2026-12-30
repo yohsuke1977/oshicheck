@@ -35,7 +35,7 @@
 <body>
   <div class="container">
     <h1>プライバシーポリシー</h1>
-    <p class="meta">推し通知 / Oshi Alert ／ 最終更新: 2026年12月28日 ／ <a href="https://oshialert.com/privacy/en">English version</a></p>
+    <p class="meta">推し通知 / Oshi Alert ／ 最終更新: 2026年12月30日 ／ <a href="https://oshialert.com/privacy/en">English version</a></p>
 
     <div class="card">
       <h2>1. 事業者情報</h2>
@@ -72,14 +72,20 @@
 
     <div class="card">
       <h2>4. サーバーへの通信</h2>
-      <p>配信状態の確認のため、登録チャンネルのIDを当方のAPIサーバー（oshicheck.vercel.app）に送信します。サーバーはこれを用いて各配信サイトのAPIを呼び出し、配信中かどうかを返します。<strong>送信されるのはチャンネルIDのみで、メールアドレスや閲覧内容は送信しません。</strong></p>
+      <p>配信状態の確認のため、登録チャンネルのIDを当方のAPIサーバー（oshicheck.vercel.app）に送信します。サーバーはこれを用いて各配信サイトのAPIを呼び出し、配信中かどうかを返します。<strong>配信状態の確認で送信するのはチャンネルIDのみで、メールアドレスや閲覧内容は含みません。</strong></p>
+      <p>このほか、次の場合に同じサーバーへ情報を送信します。</p>
+      <ul>
+        <li><strong>チャンネルを検索するとき</strong>：入力欄に入れた文字やURL。</li>
+        <li><strong>機能を使ったとき</strong>：上記2の「匿名の利用イベント」。</li>
+        <li><strong>Proプランの申し込み・解約の画面を開くとき</strong>：ご本人であることを確認するためのログイン情報（メールアドレスを含みます。パスワードは含みません）。</li>
+      </ul>
     </div>
 
     <div class="card">
       <h2>5. 第三者への提供・共有</h2>
       <p>収集した情報を第三者に販売することはありません。以下の場合に限り、サービスの提供に必要な範囲で外部サービスに情報を渡します。</p>
       <ul>
-        <li><strong>各配信サイト</strong>（下記6）：配信状態を取得するため、チャンネルIDを送信します。利用者個人を識別する情報は送信しません。</li>
+        <li><strong>各配信サイト</strong>（下記6）：配信状態を取得するため、チャンネルIDを送信します。チャンネルの検索時は、入力された文字やURLをもとに問い合わせます。利用者個人を識別する情報は送信しません。</li>
         <li><strong>Google（Firebase / Google Analytics）</strong>：アカウント認証・データ保存・匿名の利用状況分析のため。</li>
         <li><strong>Stripe</strong>：Proプランの決済処理のため。</li>
         <li><strong>法令に基づく開示請求があった場合</strong>：法令の範囲内で対応します。</li>
