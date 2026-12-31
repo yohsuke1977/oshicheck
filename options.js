@@ -326,26 +326,38 @@ async function handleMissingToken() {
   document.getElementById('authEmail').focus();
 }
 
-document.getElementById('upgradeBtn')?.addEventListener('click', async () => {
+// Pro の申し込み・解約画面を開く。ログイン情報はURLに付けず、ヘッダーで送って画面のURLだけ受け取る（Issue #39）
+async function openStripePage(api, btn) {
+  btn.disabled = true;
+  try {
+    const idToken = await fbGetIdToken();
+    if (!idToken) return await handleMissingToken();
+    const res = await fetch(`${API_BASE}/api/${api}`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${idToken}` },
+      signal: AbortSignal.timeout(25_000)
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.url) return alert(data.error || t('alertOpenPageFailed'));
+    chrome.tabs.create({ url: data.url });
+  } catch (e) {
+    alert(t('alertOpenPageFailed'));
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+document.getElementById('upgradeBtn')?.addEventListener('click', async (e) => {
   sendEvent('upgrade_click');
-  const user = await fbGetCurrentUser();
-  if (!user) {
+  if (!(await fbGetCurrentUser())) {
     alert(t('alertLoginForPro'));
     return;
   }
-  const idToken = await fbGetIdToken();
-  if (!idToken) return handleMissingToken();
-  const url = `https://oshicheck.vercel.app/api/create-checkout?token=${encodeURIComponent(idToken)}`;
-  chrome.tabs.create({ url });
+  await openStripePage('create-checkout', e.target);
 });
 
-document.getElementById('managePlanBtn')?.addEventListener('click', async () => {
-  const user = await fbGetCurrentUser();
-  if (!user) return;
-  const idToken = await fbGetIdToken();
-  if (!idToken) return handleMissingToken();
-  const url = `https://oshicheck.vercel.app/api/portal?token=${encodeURIComponent(idToken)}`;
-  chrome.tabs.create({ url });
+document.getElementById('managePlanBtn')?.addEventListener('click', async (e) => {
+  if (await fbGetCurrentUser()) await openStripePage('portal', e.target);
 });
 
 init();

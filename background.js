@@ -287,6 +287,10 @@ const STATUS_FIELDS = ['isLive', 'liveVideoId', 'movieId', 'liveId', 'sessionId'
 //   もう片方の番号に戻ることがあり、直前の1件だけだと鳴らし終えた配信でもう一度鳴る
 // - ツイキャスは続けて枠を取り直すことがある。番号が変わるたびに鳴らすと連続枠で鳴り続けるので、
 //   前回の確認から時間が空いたとき（PCを閉じていたとき）だけ番号を比べる
+// - 「配信なし → 配信中」でも、知らせ済みの番号なら鳴らさない（Issue #40）。配信サイトへの問い合わせが
+//   失敗して一度「配信なし」と返ると、同じ配信でもう一度鳴っていた
+// - そのとき番号が取れなければ、鳴らして記録を空にする。古い記録を残すと、次の確認で番号が
+//   取れたときに「別の配信」に見えて、同じ配信で2回鳴る
 const MAX_SEEN_SESSIONS = 5;
 const TWITCASTING_GAP_MS = 60 * 60_000;
 function updateSession(before, ch) {
@@ -294,11 +298,12 @@ function updateSession(before, ch) {
   const raw = { youtube: ch.liveVideoId, twitcasting: ch.movieId, whowatch: ch.liveId, niconico: ch.liveId }[ch.platform] ?? ch.sessionId;
   const session = raw ? String(raw) : null;
 
+  const seen = before.seenSessions ?? [];
   if (!before.isLive) {
-    ch.seenSessions = session ? [session] : [];
+    if (session && seen.includes(session)) return false;
+    ch.seenSessions = session ? [...seen, session].slice(-MAX_SEEN_SESSIONS) : [];
     return true;
   }
-  const seen = before.seenSessions ?? [];
   if (!session || seen.includes(session)) return false;
   ch.seenSessions = [...seen, session].slice(-MAX_SEEN_SESSIONS);
   if (!seen.length) return false;
