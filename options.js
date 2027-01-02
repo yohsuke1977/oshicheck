@@ -59,11 +59,13 @@ document.addEventListener('visibilitychange', async () => {
 function showSignedOut() {
   document.getElementById('authSignedOut').style.display = '';
   document.getElementById('authSignedIn').style.display = 'none';
+  document.getElementById('firstGuideLogin').style.display = '';
 }
 
 async function showSignedIn(user) {
   document.getElementById('authSignedOut').style.display = 'none';
   document.getElementById('authSignedIn').style.display = '';
+  document.getElementById('firstGuideLogin').style.display = 'none';
   document.getElementById('signedInEmail').textContent = user.email;
 
   const { plan } = await chrome.storage.local.get('plan');
@@ -214,8 +216,10 @@ document.getElementById('confirmBtn').addEventListener('click', async () => {
   sendEvent('channel_add', { platform: newChannel.platform });
 
   // 巡回（background.js）や同期も一覧を書くので、書く直前に読み直して足す（Issue #20）
+  let isFirst = false;
   const latest = await withStore(async () => {
     const { channels: list = [] } = await chrome.storage.local.get('channels');
+    isFirst = !list.length;
     if (!list.some(ch => channelKey(ch) === channelKey(newChannel))) {
       list.push(newChannel);
       await noteChannelAdded(newChannel);
@@ -229,6 +233,16 @@ document.getElementById('confirmBtn').addEventListener('click', async () => {
   clearStatus();
   document.getElementById('channelInput').value = '';
   renderChannelList(latest);
+
+  if (isFirst) {
+    setStatus(t('statusFirstAdded'), 'success');
+    // 新しく入れた人の1人目の登録だけを数える。extension_install と比べて登録率を見る（Issue #43）
+    const { newInstall } = await chrome.storage.local.get('newInstall');
+    if (newInstall) {
+      await chrome.storage.local.remove('newInstall');
+      sendEvent('first_channel_add', { platform: newChannel.platform });
+    }
+  }
 });
 
 // ── Channel list ──────────────────────────────────────────────────────────────
@@ -238,6 +252,7 @@ async function renderChannelList(channels) {
   const count = channels.length;
   const limit = await getChannelLimit();
   const atLimit = count >= limit;
+  document.getElementById('firstGuide').style.display = count ? 'none' : '';
 
   // カウンター更新
   const counter = document.getElementById('channelCount');

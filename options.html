@@ -10,6 +10,13 @@
   <div class="container">
     <h1 class="logo" data-i18n="extShortName">推し通知</h1>
 
+    <!-- 登録が0件のときだけ出す案内（Issue #43） -->
+    <section class="card first-guide" id="firstGuide" style="display:none">
+      <h2 data-i18n="firstGuideTitle">まず推しを1人登録しましょう</h2>
+      <p data-i18n="firstGuideBody">チャンネルのURLを貼ると、配信が始まったときにお知らせします。</p>
+      <p id="firstGuideLogin" style="display:none" data-i18n="firstGuideLogin">別のPCで使っている方は、下のログインで登録済みの推しが戻ります。</p>
+    </section>
+
     <!-- チャンネル追加 -->
     <section class="card">
       <h2 data-i18n="optAddChannel">チャンネルを追加</h2>

@@ -51,6 +51,10 @@
   "btnRegister": { "message": "Add" },
 
   "errEnterQuery": { "message": "Enter a URL or username" },
+  "firstGuideTitle": { "message": "Add your first channel" },
+  "firstGuideBody": { "message": "Paste a channel URL and you'll be notified when the stream starts." },
+  "firstGuideLogin": { "message": "Already using this on another PC? Log in below to get your channels back." },
+  "statusFirstAdded": { "message": "Added. You'll be notified when the stream starts." },
   "statusSearching": { "message": "Searching..." },
   "errSearchFailed": { "message": "Search failed" },
   "errFreeLimit": { "message": "The free plan is limited to 5 channels" },

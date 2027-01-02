@@ -53,6 +53,9 @@ v0.2.0では名前を変えていない。CWS内検索がインストールの�
 
 ---
 
+**更新情報（v0.2.13〜）**: 詳細な説明の一番下に、直近3回分だけを載せる（日英とも）。新しい版を足したら一番古いものを消す。
+利用者に分かる変化だけを1〜3行で書き、配信サイトの名前は並べない（上部の警告参照）。
+
 ## 3. 詳細な説明（日本語）— パッケージのアップロード後にフォームで入力
 
 **この文章はストアに実際に入っているものをベースにしている**（構成・語り口を変えない方針。
@@ -99,6 +102,11 @@ Kick は、日本語配信者が増えてきたことを受けて対応しまし
 
 推しの配信を、もう二度と見逃さない。
 「推し通知」で、あなたの“好き”をまとめて追いかけましょう。
+
+■ 更新情報
+・v0.2.13（2027年1月）: はじめて入れたときに登録画面が開き、最初の推しの登録を案内するようになりました。
+・v0.2.12（2026年12月）: 同じ配信の通知が2回届くことがある問題を直しました。
+・v0.2.11（2026年12月）: 推しを追加・削除すると、すぐに配信状態へ反映されるようになりました。
 ```
 
 ## 4. 詳細な説明（英語）— 同じくアップロード後のフォームで入力
@@ -136,6 +144,11 @@ Kick was added as more Japanese-speaking streamers moved there.
 Perfect for overseas fans of Japanese VTubers and livers: most notifiers cover only the two big Western platforms.
 
 ✅ Free for up to 5 channels ✅ One-click to open the stream ✅ Works while you work — never miss a guerrilla stream again.
+
+What's new
+v0.2.13 (Jan 2027): The setup page now opens right after you install, to help you add your first channel.
+v0.2.12 (Dec 2026): Fixed an issue where you could be notified twice about the same stream.
+v0.2.11 (Dec 2026): Adding or removing a channel now updates its live status right away.
 ```
 
 ## 5. 今後の検討（未実施）

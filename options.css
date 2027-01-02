@@ -130,6 +130,14 @@ input::placeholder { color: #3d3d50; }
 }
 .add-status.error { color: #ff4444; }
 .add-status.loading { color: #6e6e8a; }
+.add-status.success { color: #00b894; }
+
+.first-guide { border-color: #9147ff; }
+.first-guide p {
+  color: #adadb8;
+  font-size: 13px;
+  line-height: 1.6;
+}
 
 .preview {
   display: flex;

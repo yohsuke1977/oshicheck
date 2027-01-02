@@ -51,6 +51,10 @@
   "btnRegister": { "message": "登録する" },
 
   "errEnterQuery": { "message": "URLまたはユーザー名を入力してください" },
+  "firstGuideTitle": { "message": "まず推しを1人登録しましょう" },
+  "firstGuideBody": { "message": "チャンネルのURLを貼ると、配信が始まったときにお知らせします。" },
+  "firstGuideLogin": { "message": "別のPCで使っている方は、下のログインで登録済みの推しが戻ります。" },
+  "statusFirstAdded": { "message": "登録しました。配信が始まるとお知らせします" },
   "statusSearching": { "message": "検索中..." },
   "errSearchFailed": { "message": "検索に失敗しました" },
   "errFreeLimit": { "message": "無料プランは5チャンネルまでです" },

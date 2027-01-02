@@ -27,6 +27,16 @@ async function ensurePollAlarm() {
 ensurePollAlarm();
 
 chrome.runtime.onInstalled.addListener(async (details) => {
+  // 新しく入れたときだけ、登録画面を開いて最初の登録へ案内する（Issue #43）。更新では開かない。
+  // newInstall は、入れた人のうち何人が登録まで進んだかを数えるための印（options.js が1人目の登録で消す）
+  if (details.reason === 'install') {
+    try {
+      await chrome.storage.local.set({ newInstall: true });
+      await chrome.runtime.openOptionsPage();
+    } catch (e) {
+      console.error('設定画面を開けませんでした:', e);
+    }
+  }
   await chrome.alarms.create(ALARM_NAME, { periodInMinutes: POLL_MINUTES });
   await checkAllChannels();
   if (details.reason === 'install') sendEvent('extension_install');
